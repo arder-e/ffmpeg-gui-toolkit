@@ -1,4 +1,6 @@
-# FFmpeg 工具箱
+# FFmpeg GUI Toolkit for Windows — 视频转封装 / 批量压缩 / 视音频合并 / 软字幕 / 检测修复
+
+A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, audio merge, soft subtitle muxing, media detection & repair, and H.264/H.265/AV1/VP9 compression (CRF / 2-pass, NVENC/QSV). Drag & drop with full Unicode filename support.
 
 基于 Python `tkinter` 的 Windows 图形界面工具，调用系统已安装的 FFmpeg / ffprobe 完成常见视频处理。零第三方依赖，只需两个文件：`ffmpeg_toolkit.py` 和 `run_toolkit.bat`。
 
