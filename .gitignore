@@ -1,0 +1,7 @@
+.workbuddy/
+__pycache__/
+*.py[cod]
+*.log
+ffmpeg_toolkit_config.json
+Thumbs.db
+desktop.ini
