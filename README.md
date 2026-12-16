@@ -1,6 +1,6 @@
-# FFmpeg GUI Toolkit for Windows — 视频转封装 / 批量压缩 / 视音频合并 / 软字幕 / 检测修复
+# FFmpeg GUI Toolkit for Windows — 视频转封装 / 视频拼接 / 批量压缩 / 视音频合并 / 软字幕 / 检测修复
 
-A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, audio merge, soft subtitle muxing, media detection & repair, and H.264/H.265/AV1/VP9 compression (CRF / 2-pass, NVENC/QSV). Drag & drop with full Unicode filename support.
+A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, video concatenation (join clips), audio merge, soft subtitle muxing, media detection & repair, and H.264/H.265/AV1/VP9 compression (CRF / 2-pass, NVENC/QSV). Drag & drop with full Unicode filename support.
 
 基于 Python `tkinter` 的 Windows 图形界面工具，调用系统已安装的 FFmpeg / ffprobe 完成常见视频处理。零第三方依赖，只需两个文件：`ffmpeg_toolkit.py` 和 `run_toolkit.bat`。
 
@@ -10,6 +10,7 @@ A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, a
 | --- | --- |
 | 视频转封装 | 流复制换容器；目标容器不兼容时自动降级为「仅重编码音频」或「全量重编码」 |
 | 视音频合并 | 用外部音轨替换或保留原音轨；支持视频/音频批量配对 |
+| 视频拼接 | 多段视频按列表顺序头尾合并；支持上移/下移调整顺序；智能模式自动选择无损直拼或重编码，重编码时等比缩放补黑边、无音轨片段补静音 |
 | 封装软字幕 | MP4/MOV 自动转 `mov_text`，MKV 直接封装 SRT/ASS/WebVTT；自动识别并追加已有字幕轨 |
 | 检测与修复 | 全量解码检测、快速修复 / 深度修复，附修复前后复检报告 |
 | 视频压缩 | H.264 / H.265 / AV1 / VP9；CRF 或目标码率（2-pass）；分辨率、帧率、音频参数；可选 NVENC / QSV 硬件加速 |
@@ -38,6 +39,7 @@ A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, a
 - 硬件加速依赖 NVIDIA / Intel 显卡驱动；失败时会弹窗询问是否回退软件编码。
 - CRF 是恒定质量模式：数值越小画质越好、文件越大。要严格控制文件体积请改用「目标比特率」。
 - 转封装遇到源文件损坏或时间戳异常时，日志会给出中文归类提示；成品播放异常请改用「检测与修复」或「视频压缩」重新编码。
+- 视频拼接默认输出 MP4，可选 MKV；每个片段只保留第一路视频与第一条音轨，内嵌字幕不带入成片。智能模式：片段参数一致时无损直拼（秒级完成），不一致时自动重编码统一。
 
 ## 免责声明
 

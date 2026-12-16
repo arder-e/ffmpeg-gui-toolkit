@@ -2,12 +2,13 @@
 """
 FFmpeg 工具箱  ·  单文件 GUI
 =====================================================================
-五个一键式功能：
+六个一键式功能：
     1. 视频转封装
     2. 视频 / 音频流合并
-    3. 封装软字幕（按容器自动选择 MP4 / MKV 命令）
-    4. 问题视频的检测及修复
-    5. 视频压缩 / 重新编码（可选硬件加速 NVENC / QSV）
+    3. 视频拼接（多段视频头尾合并）
+    4. 封装软字幕（按容器自动选择 MP4 / MKV 命令）
+    5. 问题视频的检测及修复
+    6. 视频压缩 / 重新编码（可选硬件加速 NVENC / QSV）
 
 设计要点：
     * 仅依赖 Python 标准库 + 系统已安装的 ffmpeg / ffprobe
@@ -536,11 +537,12 @@ class DropZone(ttk.LabelFrame):
 # 通用组件：输出位置
 # ==========================================================================
 class OutputSelector(ttk.LabelFrame):
-    def __init__(self, parent, app, on_change=None, default_ext=".mp4"):
+    def __init__(self, parent, app, on_change=None, default_ext=".mp4", allow_inplace=True):
         super().__init__(parent, text="输出位置", padding=(10, 8))
         self.app = app
         self.on_change = on_change
         self.default_ext = default_ext
+        self.allow_inplace = allow_inplace
         self.mode = tk.StringVar(value="original")
         self.custom_dir = tk.StringVar(value="")
 
@@ -550,8 +552,9 @@ class OutputSelector(ttk.LabelFrame):
                         variable=self.mode, command=self._changed).pack(side="left")
         ttk.Radiobutton(top, text="自定义目录", value="custom",
                         variable=self.mode, command=self._changed).pack(side="left", padx=(18, 0))
-        ttk.Radiobutton(top, text="同目录同名覆盖（原地替换）", value="inplace",
-                        variable=self.mode, command=self._changed).pack(side="left", padx=(18, 0))
+        if allow_inplace:
+            ttk.Radiobutton(top, text="同目录同名覆盖（原地替换）", value="inplace",
+                            variable=self.mode, command=self._changed).pack(side="left", padx=(18, 0))
 
         row = ttk.Frame(self)
         row.pack(fill="x", pady=(8, 4))
@@ -589,6 +592,8 @@ class OutputSelector(ttk.LabelFrame):
         stem = os.path.splitext(os.path.basename(inp))[0]
         avoid = [inp] + list(reserved or ())
         mode = self.mode.get()
+        if mode == "inplace" and not self.allow_inplace:
+            raise ValueError("此功能不支持原地覆盖，请选择「原文件目录」或「自定义目录」")
         if mode == "inplace":
             tmp = unique_output(dirp, stem, ext, avoid=avoid, suffix=".__fftmp__")
             target = os.path.join(dirp, stem + ext)
@@ -647,8 +652,9 @@ class App:
         root.after(200, self._start_env_probe)
         self._env_retry = 0
         root.after(800, self._env_check)
-        self.log("欢迎使用 FFmpeg 工具箱。五个页签均为「选文件 → 选项 → 输出 → 执行」的一键式流程。", "ok")
+        self.log("欢迎使用 FFmpeg 工具箱。六个页签均为「选文件 → 选项 → 输出 → 执行」的一键式流程。", "ok")
         self.log("拖放支持：可直接把文件拖到对应虚线区域；也可点击区域选择文件；拉动窗口可同步放大字号。", "info")
+        self.log("视频拼接：拖入多个视频，按列表顺序头尾合并；智能模式会自动选择无损直拼或重编码。", "info")
         self.log("重新编码时如需提速，可勾选右上角「⚡ 硬件加速」；硬件编码失败会弹窗询问是否回退软件编码。", "info")
 
     # ---------------------------- 字体与窗口缩放 ----------------------------
@@ -891,6 +897,7 @@ class App:
         self.nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self.tabs = []
         for cls, name in [(RemuxTab, "  视频转封装  "), (MergeTab, "  视音频合并  "),
+                          (SpliceTab, "  视频拼接  "),
                           (SubtitleTab, "  封装软字幕  "), (RepairTab, "  检测与修复  "),
                           (CompressTab, "  视频压缩  ")]:
             f = ttk.Frame(self.nb, padding=6)
@@ -898,6 +905,8 @@ class App:
             tab = cls(f, self)
             tab.pack(fill="both", expand=True)
             self.tabs.append(tab)
+        self.repair_tab = next((t for t in self.tabs if isinstance(t, RepairTab)), None)
+        self.compress_tab = next((t for t in self.tabs if isinstance(t, CompressTab)), None)
 
     def _build_footer(self):
         box = ttk.LabelFrame(self.root, text="运行日志", padding=(8, 6))
@@ -1092,12 +1101,19 @@ class App:
                                                        info.get("acodec")) if x)
                         self.src_fields["codec"].configure(text=codec or "—")
                         try:
-                            self.tabs[4].apply_source_info(path, info)
+                            if self.compress_tab is not None:
+                                self.compress_tab.apply_source_info(path, info)
                         except Exception:
                             pass
                 elif k == "report":
                     try:
-                        self.tabs[3].set_report(item[1])
+                        if self.repair_tab is not None:
+                            self.repair_tab.set_report(item[1])
+                    except Exception:
+                        pass
+                elif k == "splice_probe":
+                    try:
+                        item[1].on_probe(item[2], item[3])
                     except Exception:
                         pass
                 elif k == "detect_done":
@@ -1403,14 +1419,22 @@ class App:
             for bi, job in enumerate(jobs):
                 if self.cancel_event.is_set():
                     break
-                sub, attempts, duration, inplace, extra_success = job
+                sub, attempts, duration, inplace, extra_success = job[:5]
+                cleanup = job[5] if len(job) > 5 else None
                 self.q.put(("batch_index", bi))
                 if n > 1:
                     self.q.put(("log", "───── [%d/%d] %s ─────" % (bi + 1, n, sub), "cmd"))
                     self.q.put(("status", "[%d/%d] %s" % (bi + 1, n, short(sub, 44)), FG))
                     self.q.put(("speed", "待开始…"))
-                ok, last = self._run_job(attempts, duration, inplace, extra_success,
-                                         hw_on, chain)
+                try:
+                    ok, last = self._run_job(attempts, duration, inplace, extra_success,
+                                             hw_on, chain)
+                finally:
+                    if cleanup:
+                        try:
+                            cleanup()
+                        except Exception:
+                            pass
                 results.append(ok)
                 if n > 1:
                     self.q.put(("log", "  %s [%d/%d] %s" %
@@ -1653,6 +1677,10 @@ class App:
                 t.video.add_paths(paths[:1])
         elif idx == 2:
             v = [p for p in paths if is_video(p)]
+            if v:
+                t.video.add_paths(v)
+        elif idx == 3:
+            v = [p for p in paths if is_video(p)]
             s = [p for p in paths if is_sub(p)]
             if v:
                 t.video.add_paths(v)
@@ -1660,9 +1688,9 @@ class App:
                 t.subs.add_paths(s)
             if not v and not s:
                 t.video.add_paths(paths[:1])
-        elif idx == 3:
-            t.video.add_paths([p for p in paths if is_video(p)] or paths[:1])
         elif idx == 4:
+            t.video.add_paths([p for p in paths if is_video(p)] or paths[:1])
+        elif idx == 5:
             t.video.add_paths([p for p in paths if is_video(p)] or paths[:1])
 
 
@@ -1749,6 +1777,238 @@ def probe_media(path, ffprobe):
     except (ValueError, TypeError):
         pass
     return info
+
+
+# ==========================================================================
+# 视频拼接（头尾合并）核心逻辑
+# ==========================================================================
+def _even(n):
+    n = int(n or 0)
+    return max(2, n - (n % 2))
+
+
+def _fps_pair(rate):
+    """把 ffprobe 的帧率（分数或数字）转成 (数值, 滤镜表达式)。"""
+    rate = (rate or "").strip()
+    fps = 0.0
+    if rate and "/" in rate:
+        try:
+            a, b = rate.split("/", 1)
+            if float(b) > 0:
+                fps = float(a) / float(b)
+        except (ValueError, ZeroDivisionError):
+            fps = 0.0
+    elif rate:
+        try:
+            fps = float(rate)
+        except ValueError:
+            fps = 0.0
+    if fps <= 0 or fps > 480:
+        return 30.0, "30"
+    return fps, rate.replace(" ", "")
+
+
+def _rotation_of(vs):
+    rot = 0
+    for sd in vs.get("side_data_list") or []:
+        if isinstance(sd, dict) and sd.get("rotation") is not None:
+            try:
+                rot = int(round(float(sd["rotation"])))
+                break
+            except (TypeError, ValueError):
+                pass
+    if not rot:
+        try:
+            rot = int(round(float((vs.get("tags") or {}).get("rotate") or 0)))
+        except (TypeError, ValueError):
+            rot = 0
+    return rot % 360
+
+
+def probe_splice(path, ffprobe):
+    """探测单个片段用于拼接的完整参数；读取失败返回 {}。"""
+    if not ffprobe or not path or not os.path.isfile(path):
+        return {}
+    try:
+        code, out, _ = run_quiet(
+            [ffprobe, "-v", "error", "-show_streams", "-show_format",
+             "-of", "json", path], timeout=20)
+        if code != 0:
+            return {}
+        data = json.loads(out)
+    except Exception:
+        return {}
+    fmt = data.get("format") or {}
+    streams = data.get("streams") or []
+    vstreams = [s for s in streams if s.get("codec_type") == "video"]
+    main = next((s for s in vstreams
+                 if not (s.get("disposition") or {}).get("attached_pic")),
+                vstreams[0] if vstreams else None)
+    auds = [s for s in streams if s.get("codec_type") == "audio"]
+    a0 = auds[0] if auds else {}
+    try:
+        dur = float(fmt.get("duration") or 0)
+    except (TypeError, ValueError):
+        dur = 0.0
+    info = {"path": path, "duration": dur, "vdur": dur}
+    if main is not None:
+        try:
+            vdur = float(main.get("duration") or 0)
+        except (TypeError, ValueError):
+            vdur = 0.0
+        w = int(main.get("width") or 0)
+        h = int(main.get("height") or 0)
+        rot = _rotation_of(main)
+        fps, expr = _fps_pair(main.get("avg_frame_rate") or main.get("r_frame_rate") or "")
+        info.update({
+            "has_video": bool(main.get("codec_name")) and w > 0 and h > 0,
+            "vdur": vdur or dur,
+            "vcodec": main.get("codec_name") or "",
+            "width": w, "height": h,
+            "dw": (h if rot % 180 == 90 else w),
+            "dh": (w if rot % 180 == 90 else h),
+            "pix_fmt": main.get("pix_fmt") or "",
+            "sar": main.get("sample_aspect_ratio") or "1:1",
+            "rotation": rot,
+            "v_rel": vstreams.index(main),
+            "fps": fps, "fps_expr": expr,
+            "color_transfer": (main.get("color_transfer") or "").lower(),
+            "color_primaries": (main.get("color_primaries") or "").lower(),
+            "color_space": (main.get("color_space") or "").lower(),
+        })
+    else:
+        info["has_video"] = False
+    info.update({
+        "has_audio": bool(a0),
+        "acodec": a0.get("codec_name") or "",
+        "sample_rate": str(a0.get("sample_rate") or ""),
+        "channels": int(a0.get("channels") or 0),
+        "audio_count": len(auds),
+    })
+    return info
+
+
+def _is_hdr(m):
+    return ((m.get("color_transfer") or "") in ("smpte2084", "arib-std-b67")
+            or (m.get("color_primaries") or "") == "bt2020")
+
+
+def splice_plan(paths, metas):
+    """分析片段能否无损直拼，并给出重编码统一所需的目标参数。"""
+    infos, missing = [], []
+    for p in paths:
+        m = (metas or {}).get(p) or {}
+        infos.append(m)
+        if not m or not m.get("has_video"):
+            missing.append(p)
+    reasons, warnings = [], []
+    if missing:
+        reasons.append("有片段不含视频画面")
+    else:
+        first = infos[0]
+
+        def same(key):
+            return all(i.get(key) == first.get(key) for i in infos)
+
+        if not same("vcodec"):
+            reasons.append("视频编码不同")
+        if not all((i["dw"], i["dh"]) == (first["dw"], first["dh"]) for i in infos):
+            reasons.append("分辨率不同")
+        if not same("pix_fmt"):
+            reasons.append("像素格式不同")
+        if not same("sar"):
+            reasons.append("画面比例不同")
+        if not all(abs(i["fps"] - first["fps"]) < 0.02 for i in infos):
+            reasons.append("帧率不同")
+        if not same("rotation"):
+            reasons.append("旋转方向不同")
+        hdr = [_is_hdr(i) for i in infos]
+        if any(hdr) and not all(hdr):
+            reasons.append("HDR 与 SDR 混合")
+        elif all(hdr) and not same("color_transfer"):
+            reasons.append("HDR 传递特性不同")
+        af = [i.get("has_audio") for i in infos]
+        if any(af) and not all(af):
+            reasons.append("部分片段有音轨、部分没有")
+        elif all(af):
+            for key, label in (("acodec", "音频编码不同"),
+                               ("sample_rate", "音频采样率不同"),
+                               ("channels", "音频声道数不同")):
+                if not same(key):
+                    reasons.append(label)
+        if any(i.get("audio_count", 0) > 1 for i in infos):
+            warnings.append("部分片段有多条音轨，成片只保留第一条音轨")
+        if any(hdr):
+            warnings.append("检测到 HDR 素材：重编码会转为 SDR，可能偏色")
+    first = infos[0] if infos and infos[0].get("has_video") else {}
+    total = sum((i.get("vdur") or i.get("duration") or 0) for i in infos)
+    return {
+        "ok": not missing,
+        "can_copy": (not missing) and not reasons,
+        "reasons": reasons,
+        "warnings": warnings,
+        "missing_video": missing,
+        "total": total,
+        "has_audio_out": any(i.get("has_audio") for i in infos),
+        "all_audio": bool(infos) and all(i.get("has_audio") for i in infos),
+        "target_w": _even(first.get("dw") or 0),
+        "target_h": _even(first.get("dh") or 0),
+        "fps_expr": first.get("fps_expr") or "30",
+        "infos": infos,
+        "paths": list(paths),
+    }
+
+
+def concat_list_text(paths):
+    """生成 concat demuxer 列表文件内容。
+
+    路径写成绝对路径 + 正斜杠；单引号按 ffconcat 语法转义为 '\\''，
+    避免中文 / emoji / &()%! 等文件名在解析列表时出错。
+    """
+    lines = ["ffconcat version 1.0"]
+    for p in paths:
+        q = os.path.abspath(p).replace("\\", "/")
+        q = q.replace("'", "'\\''")
+        lines.append("file '%s'" % q)
+    return "\n".join(lines) + "\n"
+
+
+def build_splice_filter(plan):
+    """为重编码拼接生成 filter_complex：统一分辨率/帧率/音频后 concat。"""
+    out_audio = bool(plan["has_audio_out"])
+    w, h = plan["target_w"], plan["target_h"]
+    fps = plan["fps_expr"] or "30"
+    parts, order = [], []
+    for i, m in enumerate(plan["infos"]):
+        try:
+            d = float(m.get("vdur") or m.get("duration") or 0)
+        except (TypeError, ValueError):
+            d = 0.0
+        vf = ("fps=%s,scale=%d:%d:force_original_aspect_ratio=decrease,"
+              "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
+              % (fps, w, h, w, h))
+        vf += (",trim=duration=%.3f,setpts=PTS-STARTPTS" % d if d > 0
+               else ",setpts=PTS-STARTPTS")
+        parts.append("[%d:v:%d]%s[v%d]" % (i, m.get("v_rel", 0), vf, i))
+        order.append("[v%d]" % i)
+        if out_audio:
+            if m.get("has_audio"):
+                af = ("aresample=out_sample_rate=48000:out_chlayout=stereo:"
+                      "out_sample_fmt=fltp:async=1:first_pts=0,apad")
+                if d > 0:
+                    af += ",atrim=duration=%.3f,asetpts=N/SR/TB" % d
+                else:
+                    af += ",asetpts=N/SR/TB"
+                parts.append("[%d:a:0]%s[a%d]" % (i, af, i))
+            else:
+                dur = d if d > 0 else 1.0
+                parts.append("anullsrc=r=48000:cl=stereo,atrim=duration=%.3f,"
+                             "asetpts=N/SR/TB[a%d]" % (dur, i))
+            order.append("[a%d]" % i)
+    parts.append("%sconcat=n=%d:v=1:a=%d[v]%s" % (
+        "".join(order), len(plan["infos"]), 1 if out_audio else 0,
+        "[a]" if out_audio else ""))
+    return ";".join(parts)
 
 
 def section(parent, text):
@@ -2006,6 +2266,459 @@ class MergeTab(ttk.Frame):
                      (len(videos), "共用 1 个音频" if len(audios) == 1
                       else "%d 个音频（一一配对）" % len(audios)), "info")
         self.app.start_batch("视音频流合并", jobs)
+
+
+# ==========================================================================
+# 视频拼接（多段视频头尾合并）
+# ==========================================================================
+class SpliceList(ttk.LabelFrame):
+    """可拖放、可调整顺序的视频片段列表。"""
+    is_dropzone = True
+
+    def __init__(self, parent, app, on_change=None):
+        super().__init__(parent, text="视频片段（按列表从上到下的顺序首尾拼接）", padding=(10, 8))
+        self.app = app
+        self.on_change = on_change
+        self.paths = []
+        self.meta = {}
+
+        self.label = tk.Label(self, text="⬇  把视频拖到这里，或点击此区域添加（可一次多个）",
+                              bg=CARD2, fg=MUTED, font=FONT, anchor="w", justify="left",
+                              padx=10, pady=9, relief="flat", cursor="hand2",
+                              wraplength=1500)
+        self.label._wrap_fit = True
+        self.label.pack(fill="x", pady=(0, 8))
+        self.label.bind("<Button-1>", lambda e: self.pick())
+        self.label.bind("<Enter>", lambda e: self.label.configure(bg="#353a47"))
+        self.label.bind("<Leave>", lambda e: self.label.configure(bg=CARD2))
+
+        wrap = ttk.Frame(self)
+        wrap.pack(fill="x")
+        self.listbox = tk.Listbox(wrap, height=7, bg=CARD2, fg=FG, font=FONT,
+                                  selectbackground=ACCENT, selectforeground="#ffffff",
+                                  activestyle="none", highlightthickness=0, relief="flat",
+                                  borderwidth=0, exportselection=False)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=sb.set)
+        self.listbox.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.listbox.bind("<<ListboxSelect>>", self._on_select)
+
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", pady=(8, 0))
+        ttk.Button(bar, text="添加视频…", command=self.pick, width=12).pack(side="left")
+        ttk.Button(bar, text="上移", command=lambda: self.move(-1), width=6).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="下移", command=lambda: self.move(1), width=6).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="删除", command=self.remove, width=6).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="清空", command=self.clear, width=6).pack(side="left", padx=(6, 0))
+        ttk.Label(bar, text="按列表顺序头尾拼接；选中一行可在上方查看该片段信息",
+                  foreground=MUTED, font=FONT_S).pack(side="left", padx=12)
+
+    def _filetypes(self):
+        return [("视频文件", " ".join("*" + e for e in sorted(VIDEO_EXTS))),
+                ("所有文件", "*.*")]
+
+    def pick(self):
+        ps = filedialog.askopenfilenames(title="选择视频片段", filetypes=self._filetypes())
+        if ps:
+            self.add_paths([os.path.normpath(p) for p in ps])
+
+    def add_paths(self, paths):
+        good, added = [], 0
+        existing = {os.path.normcase(q) for q in self.paths}
+        for p in paths:
+            p = os.path.normpath(p)
+            if not is_video(p):
+                continue
+            good.append(p)
+            k = os.path.normcase(p)
+            if k not in existing:
+                self.paths.append(p)
+                existing.add(k)
+                added += 1
+        if good:
+            self._render()
+            sel = self.listbox.curselection()
+            self.app.show_source_info(self.paths[sel[0]] if sel else self.paths[0])
+            self._notify()
+        return len(good)
+
+    def get(self):
+        return self.paths[0] if self.paths else None
+
+    def all(self):
+        return list(self.paths)
+
+    def count(self):
+        return len(self.paths)
+
+    def set_meta(self, meta):
+        self.meta = meta or {}
+        self._render()
+
+    def _render(self):
+        cur = list(self.listbox.curselection())
+        self.listbox.delete(0, "end")
+        for i, p in enumerate(self.paths):
+            m = self.meta.get(p) or {}
+            name = os.path.basename(p)
+            if m.get("has_video"):
+                txt = "%d.  %s   ·   %s   ·   %s×%s" % (
+                    i + 1, name, fmt_time(m.get("vdur") or m.get("duration") or 0),
+                    m.get("dw") or "?", m.get("dh") or "?")
+            else:
+                txt = "%d.  %s" % (i + 1, name)
+            self.listbox.insert("end", txt)
+        for i in cur:
+            if i < len(self.paths):
+                self.listbox.selection_set(i)
+
+    def _on_select(self, ev=None):
+        sel = self.listbox.curselection()
+        if sel and 0 <= sel[0] < len(self.paths):
+            self.app.show_source_info(self.paths[sel[0]])
+
+    def move(self, delta):
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        i = sel[0]
+        j = i + delta
+        if not (0 <= j < len(self.paths)):
+            return
+        self.paths[i], self.paths[j] = self.paths[j], self.paths[i]
+        self._render()
+        self.listbox.selection_set(j)
+        self.listbox.see(j)
+        self.app.show_source_info(self.paths[j])
+        self._notify()
+
+    def remove(self):
+        sel = self.listbox.curselection()
+        if not sel:
+            return
+        i = sel[0]
+        if 0 <= i < len(self.paths):
+            del self.paths[i]
+        self._render()
+        if self.paths:
+            j = min(i, len(self.paths) - 1)
+            self.listbox.selection_set(j)
+            self.app.show_source_info(self.paths[j])
+        else:
+            self.app.show_source_info(None)
+        self._notify()
+
+    def clear(self):
+        if not self.paths:
+            return
+        self.paths = []
+        self.meta = {}
+        self._render()
+        self.app.show_source_info(None)
+        self._notify()
+
+    def _notify(self):
+        if self.on_change:
+            self.on_change()
+
+
+class SpliceTab(ttk.Frame):
+    """视频拼接：多段视频按列表顺序头尾合并。"""
+
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.meta = {}
+        self.plan = None
+        self._probe_gen = 0
+        self._probing = False
+
+        section(self, "选择视频片段（可一次拖入多个，按列表顺序头尾拼接）")
+        self.video = SpliceList(self, app, self._on_list_change)
+        self.video.pack(fill="x")
+
+        section(self, "拼接选项")
+        row = ttk.Frame(self)
+        row.pack(fill="x", pady=(2, 2))
+        self.mode = tk.StringVar(value="smart")
+        for val, txt in (("smart", "智能判断（推荐）"),
+                         ("copy", "无损直拼"),
+                         ("encode", "强制重编码")):
+            ttk.Radiobutton(row, text=txt, value=val, variable=self.mode,
+                            command=self._on_mode).pack(side="left", padx=(0, 22))
+        row2 = ttk.Frame(self)
+        row2.pack(fill="x", pady=(2, 2))
+        ttk.Label(row2, text="输出格式：", foreground=MUTED).pack(side="left")
+        self.fmt = tk.StringVar(value="MP4  (.mp4)")
+        self.fmt_cb = ttk.Combobox(row2, state="readonly", width=18,
+                                   values=["MP4  (.mp4)", "MKV  (.mkv)"],
+                                   textvariable=self.fmt, font=FONT)
+        self.fmt_cb.pack(side="left")
+        self.fmt_cb.bind("<<ComboboxSelected>>", lambda e: self.preview())
+
+        self.status = tk.Label(self, text="", bg=BG, fg=MUTED, font=FONT_S,
+                               anchor="w", justify="left", wraplength=1500)
+        self.status._auto_wrap = True
+        self.status._wrap_base = 1500
+        self.status.pack(fill="x", pady=(4, 0))
+        hint(self, "智能模式：先检测所有片段，参数一致时无损直拼（秒级完成）；不一致时自动重编码统一。"
+                   "重编码以第一段为基准统一分辨率与帧率，不同分辨率的片段等比缩放并补黑边；"
+                   "无音轨的片段自动补静音。每个片段只保留第一路视频与第一条音轨，内嵌字幕不带入成片。")
+
+        section(self, "选择输出位置")
+        self.out = OutputSelector(self, app, self.preview, default_ext=".mp4",
+                                  allow_inplace=False)
+        self.out.pack(fill="x")
+
+        self.execute_btn = ttk.Button(self, text="▶  执行拼接", style="Accent.TButton",
+                                      command=self.execute)
+        self.execute_btn.pack(pady=14, ipadx=18)
+        self._update_analysis()
+
+    def out_ext(self):
+        return ".mkv" if "mkv" in self.fmt.get().lower() else ".mp4"
+
+    def preview(self):
+        paths = self.video.all()
+        n = len(paths)
+        self.execute_btn.configure(text=("▶  执行拼接（%d 个片段）" % n) if n >= 2
+                                   else "▶  执行拼接")
+        if not paths:
+            self.out.set_preview("—")
+            return
+        try:
+            out, target = self.out.get(paths[0], "_merged", self.out_ext())
+            self.out.set_preview(target if target else out)
+        except Exception as e:
+            self.out.set_preview("（%s）" % e)
+
+    def _on_mode(self):
+        self._update_analysis()
+
+    def _on_list_change(self):
+        self.preview()
+        paths = self.video.all()
+        self._probe_gen += 1
+        gen = self._probe_gen
+        if not paths:
+            self.meta = {}
+            self.plan = None
+            self._probing = False
+            self.video.set_meta({})
+            self._update_analysis()
+            return
+        self._probing = True
+        self._update_analysis()
+        threading.Thread(target=self._probe_worker, args=(gen, paths),
+                         daemon=True).start()
+
+    def _probe_worker(self, gen, paths):
+        data = {}
+        for p in paths:
+            data[p] = probe_splice(p, self.app.ffprobe)
+        self.app.q.put(("splice_probe", self, gen, data))
+
+    def on_probe(self, gen, data):
+        if gen != self._probe_gen:
+            return
+        self._probing = False
+        alive = set(self.video.all())
+        self.meta = {k: v for k, v in data.items() if k in alive}
+        self.video.set_meta(self.meta)
+        self._update_analysis()
+
+    def _current_plan(self):
+        paths = self.video.all()
+        if len(paths) < 2:
+            return None
+        metas = {p: self.meta.get(p) or {} for p in paths}
+        if any(not metas[p] for p in paths):
+            return None
+        return splice_plan(paths, metas)
+
+    def _update_analysis(self):
+        paths = self.video.all()
+        n = len(paths)
+        mode = self.mode.get()
+        if n == 0:
+            self.plan = None
+            self.status.configure(
+                text="至少添加 2 个视频片段，程序会按列表顺序把后一段接到前一段末尾。",
+                foreground=MUTED)
+            return
+        if n < 2:
+            self.plan = None
+            self.status.configure(
+                text="已添加 1 个片段，还需再添加至少 1 个才能拼接。", foreground=MUTED)
+            return
+        if self._probing:
+            self.status.configure(text="正在分析 %d 个片段的参数…" % n, foreground=MUTED)
+            return
+        plan = self._current_plan()
+        self.plan = plan
+        if plan is None:
+            self.status.configure(
+                text="部分片段参数读取失败：智能模式将直接按重编码处理（执行时会再次确认）。",
+                foreground=WARN_C)
+            return
+        total = "总时长 %s" % fmt_time(plan["total"]) if plan["total"] > 0 else ""
+        if plan["missing_video"]:
+            names = "、".join(os.path.basename(p) for p in plan["missing_video"][:3])
+            self.status.configure(
+                text="⚠ 以下文件不含视频画面，无法拼接：%s" % names, foreground=ERR_C)
+            return
+        if mode == "copy":
+            if plan["can_copy"]:
+                self.status.configure(
+                    text="无损直拼：所有片段参数一致，将直接流复制（不重编码，速度快）。%s" % total,
+                    foreground=OK_C)
+            else:
+                self.status.configure(
+                    text="⚠ 检测到参数不一致（%s）：无损直拼可能失败或花屏，执行前会再次确认。"
+                    % "、".join(plan["reasons"]), foreground=WARN_C)
+        elif mode == "encode":
+            self.status.configure(
+                text="强制重编码：统一为第一段的分辨率 / 帧率，H.264 + AAC。%s" % total,
+                foreground=ACCENT)
+        elif plan["can_copy"]:
+            self.status.configure(
+                text="✓ 参数一致：将无损直拼（流复制，速度快、不损画质）。%s" % total,
+                foreground=OK_C)
+        else:
+            self.status.configure(
+                text="参数不一致，将自动重编码统一（%s）。%s"
+                % ("、".join(plan["reasons"]), total), foreground=WARN_C)
+        if plan["warnings"]:
+            self.status.configure(
+                text=self.status.cget("text") + "  " + "；".join(plan["warnings"]))
+
+    def _ensure_meta(self):
+        app = self.app
+        if not app.ffprobe or not os.path.isfile(app.ffprobe):
+            messagebox.showerror(
+                "缺少 ffprobe",
+                "视频拼接需要 ffprobe.exe 读取片段参数。\n\n"
+                "请点击右上角「设置」指定 ffprobe.exe 的路径。")
+            return False
+        paths = self.video.all()
+        changed = False
+        for p in paths:
+            if not self.meta.get(p):
+                self.meta[p] = probe_splice(p, app.ffprobe)
+                changed = True
+        if changed:
+            self.video.set_meta(self.meta)
+        failed = [p for p in paths if not self.meta.get(p)]
+        if failed:
+            messagebox.showerror(
+                "读取失败",
+                "无法读取以下视频的参数（文件可能损坏或不是有效视频）：\n\n" +
+                "\n".join("· " + short(p, 80) for p in failed[:8]))
+            return False
+        return True
+
+    def _build_job(self, paths, plan):
+        app = self.app
+        ext = self.out_ext()
+        out, _ = self.out.get(paths[0], "_merged", ext)
+        base = app._base()
+        mode = self.mode.get()
+        attempts = []
+        cleanup = None
+
+        copy_attempt = (mode == "copy") or (mode == "smart" and plan["can_copy"])
+        encode_attempt = (mode == "encode") or (mode == "smart" and not plan["can_copy"])
+
+        if copy_attempt:
+            fd, listfile = tempfile.mkstemp(prefix="fftk_splice_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fp:
+                fp.write(concat_list_text(paths))
+            listpath = os.path.abspath(listfile)
+
+            def cleanup_file(p=listpath):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+            cleanup = cleanup_file
+            tail = ["-max_muxing_queue_size", "4096"]
+            if ext in MP4_FAMILY:
+                tail += ["-movflags", "+faststart"]
+            tail += [out]
+            args = (base + ["-fflags", "+genpts", "-f", "concat", "-safe", "0",
+                            "-i", listpath, "-map", "0:v:0", "-map", "0:a:0?",
+                            "-c", "copy", "-avoid_negative_ts", "make_zero"] + tail)
+            attempts.append(("无损直拼：流复制（不重编码）", args))
+
+        if encode_attempt:
+            fc = build_splice_filter(plan)
+            audio = plan["has_audio_out"]
+
+            def build(va):
+                a = list(base)
+                for p in paths:
+                    a += ["-i", p]
+                a += ["-filter_complex", fc, "-map", "[v]"]
+                if audio:
+                    a += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+                else:
+                    a += ["-an"]
+                a += va + ["-max_muxing_queue_size", "4096"]
+                if ext in MP4_FAMILY:
+                    a += ["-movflags", "+faststart"]
+                return a + [out]
+
+            attempts += app.hw_reencode(build, "重编码拼接")
+
+        label = "拼接 %d 个片段" % len(paths)
+        return (label, attempts, plan["total"], None, None, cleanup), out
+
+    def execute(self):
+        paths = self.video.all()
+        if len(paths) < 2:
+            messagebox.showwarning("片段不足", "视频拼接至少需要 2 个视频片段（例如：片头 + 正片）。")
+            return
+        app = self.app
+        if not app.check_bin():
+            return
+        if not self._ensure_meta():
+            return
+        plan = splice_plan(paths, {p: self.meta.get(p) or {} for p in paths})
+        self.plan = plan
+        self._update_analysis()
+        if not plan["ok"]:
+            messagebox.showerror(
+                "无法拼接",
+                "以下文件不含视频画面，不能参与拼接：\n\n" +
+                "\n".join("· " + short(p, 80) for p in plan["missing_video"][:8]))
+            return
+        mode = self.mode.get()
+        if mode == "copy" and not plan["can_copy"]:
+            if not messagebox.askyesno(
+                    "确认无损直拼",
+                    "检测到片段参数不一致：\n  · %s\n\n"
+                    "无损直拼（流复制）可能失败，或出现花屏、音画不同步、时长异常。\n"
+                    "建议使用「智能判断」或「强制重编码」。\n\n仍要尝试无损直拼吗？"
+                    % "\n  · ".join(plan["reasons"])):
+                return
+        need_encode = (mode == "encode") or (mode == "smart" and not plan["can_copy"])
+        if need_encode:
+            need = ["libx264"] + (["aac"] if plan["has_audio_out"] else [])
+            if not app.require_encoders(need, "视频拼接"):
+                return
+        try:
+            job, out = self._build_job(paths, plan)
+        except Exception as e:
+            messagebox.showerror("输出路径 / 参数", str(e))
+            return
+        how = ("无损直拼" if (mode == "copy" or (mode == "smart" and plan["can_copy"]))
+               else "重编码统一")
+        for wmsg in plan["warnings"]:
+            app.log("视频拼接提示：" + wmsg, "warn")
+        app.log("视频拼接：%d 个片段，%s → %s" % (len(paths), how, out), "info")
+        app.start_batch("视频拼接", [job])
 
 
 # ==========================================================================
