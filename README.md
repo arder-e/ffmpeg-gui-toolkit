@@ -34,7 +34,7 @@ A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, v
 
 ### 不想装 Python？用 exe 版
 
-到 [Releases](https://github.com/arder-e/ffmpeg-gui-toolkit/releases) 下载 `FFmpeg工具箱.exe`，双击即可运行，无需安装 Python。
+到 [Releases](https://github.com/arder-e/ffmpeg-gui-toolkit/releases) 下载 `FFmpeg-GUI-Toolkit.exe`，双击即可运行，无需安装 Python（下载后可随意改成自己喜欢的名字）。
 
 **exe 内不含 FFmpeg 本体**：它和源码版一样，仍是调用系统里已安装的 `ffmpeg.exe` / `ffprobe.exe`。所以使用前请自行安装 FFmpeg 并加入 PATH，或点右上角「⚙ 设置」指定两个 exe 的完整路径。配置文件 `ffmpeg_toolkit_config.json` 会生成在 exe 同目录。
 
