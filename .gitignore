@@ -5,3 +5,6 @@ __pycache__/
 ffmpeg_toolkit_config.json
 Thumbs.db
 desktop.ini
+build/
+dist/
+*.spec

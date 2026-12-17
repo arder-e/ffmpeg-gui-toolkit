@@ -2,7 +2,9 @@
 
 A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, video concatenation (join clips), audio merge, soft subtitle muxing, media detection & repair, and H.264/H.265/AV1/VP9 compression (CRF / 2-pass, NVENC/QSV). Drag & drop with full Unicode filename support.
 
-基于 Python `tkinter` 的 Windows 图形界面工具，调用系统已安装的 FFmpeg / ffprobe 完成常见视频处理。零第三方依赖，只需两个文件：`ffmpeg_toolkit.py` 和 `run_toolkit.bat`。
+基于 Python `tkinter` 的 Windows 图形界面工具，调用系统已安装的 FFmpeg / ffprobe 完成常见视频处理。零第三方依赖，源码方式只需两个文件：`ffmpeg_toolkit.py` 和 `run_toolkit.bat`；也可直接下载打包好的 exe。
+
+![界面预览](screenshot.png)
 
 ## 功能
 
@@ -30,6 +32,12 @@ A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, v
 
 启动脚本依次查找：`%LOCALAPPDATA%\Programs\Python\Python312\pythonw.exe` → PATH 中的 `pythonw` → PATH 中的 `python`。
 
+### 不想装 Python？用 exe 版
+
+到 [Releases](https://github.com/arder-e/ffmpeg-gui-toolkit/releases) 下载 `FFmpeg工具箱.exe`，双击即可运行，无需安装 Python。
+
+**exe 内不含 FFmpeg 本体**：它和源码版一样，仍是调用系统里已安装的 `ffmpeg.exe` / `ffprobe.exe`。所以使用前请自行安装 FFmpeg 并加入 PATH，或点右上角「⚙ 设置」指定两个 exe 的完整路径。配置文件 `ffmpeg_toolkit_config.json` 会生成在 exe 同目录。
+
 ## 说明
 
 > 我本人不会编程，这个工具是用AI搓出来的，用着还挺好，本来是自己用的，但看到此类小白工具还很少，就放上来，有用自取。
@@ -41,10 +49,14 @@ A Windows desktop GUI for FFmpeg built with Python tkinter. Batch video remux, v
 - 转封装遇到源文件损坏或时间戳异常时，日志会给出中文归类提示；成品播放异常请改用「检测与修复」或「视频压缩」重新编码。
 - 视频拼接默认输出 MP4，可选 MKV；每个片段只保留第一路视频与第一条音轨，内嵌字幕不带入成片。智能模式：片段参数一致时无损直拼（秒级完成），不一致时自动重编码统一。
 
+## 许可证
+
+本仓库代码采用 [MIT License](LICENSE)。MIT 仅覆盖本仓库的 Python 代码与文档，不覆盖系统安装的 FFmpeg / ffprobe。
+
 ## 免责声明
 
 本工具按「原样」提供，作者不对使用本工具造成的任何数据丢失、文件损坏或其他损失承担责任，也不对软件的适用性或特定用途的合规性作任何明示或默示担保。
 
 本工具仅调用系统已安装的 FFmpeg / ffprobe，不分发 FFmpeg 本体；FFmpeg 遵循其自身许可证，请使用者自行遵守。使用者应确保对所处理的文件拥有合法权利，不得将本工具用于任何违法用途。
 
-本仓库未指定开源许可证，即保留所有权利。
+本仓库代码采用 [MIT 许可证](LICENSE) 开源。注意：MIT 仅覆盖本仓库的 Python 代码，不覆盖系统安装的 FFmpeg / ffprobe，也不代表 FFmpeg 官方授权。

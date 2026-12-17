@@ -41,7 +41,9 @@ from tkinter import ttk, filedialog, messagebox
 
 IS_WIN = os.name == "nt"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WIN else 0
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 打包成单文件 exe 后 __file__ 指向临时解压目录，配置必须落在 exe 同目录才能持久保存
+BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
+            else os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(BASE_DIR, "ffmpeg_toolkit_config.json")
 
 # --------------------------------------------------------------------------
